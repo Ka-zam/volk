@@ -7,15 +7,17 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-#include <fmt/core.h>
+#include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <gtest/gtest.h>
 #include <volk/volk.h>
 #include <array>
+#include <cmath>
+#include <complex>
+#include <span>
 #include <tuple>
 
 static constexpr std::array<size_t, 5> default_vector_sizes{ 7, 32, 128, 1023, 131071 };
-
 std::vector<std::string> get_kernel_implementation_name_list(const volk_func_desc_t desc);
 
 bool is_aligned_implementation_name(const std::string& name);
@@ -36,12 +38,14 @@ struct generate_volk_test_name {
     }
 };
 
-class VolkTest : public ::testing::TestWithParam<std::tuple<std::string, size_t>>
+template <typename Parameter = std::tuple<std::string, size_t>>
+class VolkTestImpl : public ::testing::TestWithParam<Parameter>
 {
 protected:
-    void initialize_test(const std::tuple<std::string, size_t>& param)
+    void initialize_test(const Parameter& param)
     {
-        std::tie(implementation_name, vector_length) = param;
+        implementation_name = std::get<0>(param);
+        vector_length = std::get<1>(param);
         is_aligned_implementation = is_aligned_implementation_name(implementation_name);
     }
 
@@ -50,10 +54,51 @@ protected:
     size_t vector_length;
 };
 
+using VolkTest = VolkTestImpl<>;
 
-template <class T>
-::testing::AssertionResult AreComplexFloatingPointArraysAlmostEqual(const T& expected,
-                                                                    const T& actual)
+template <typename T>
+struct is_complex : std::false_type {};
+
+template <typename T>
+struct is_complex<std::complex<T>> : std::true_type {};
+
+template <typename T>
+::testing::AssertionResult AreIntegerArraysEqual(std::span<const T> expected,
+                                                 std::span<const T> actual)
+{
+    ::testing::AssertionResult result = ::testing::AssertionFailure();
+    if (expected.size() != actual.size()) {
+        return result << "expected result size=" << expected.size()
+                      << " differs from actual size=" << actual.size();
+    }
+
+    int errors_found = 0;
+    const char* separator = " ";
+    for (size_t index = 0; index < expected.size(); ++index) {
+        if (expected[index] != actual[index]) {
+            if (errors_found == 0) {
+                result << "Differences found:";
+            }
+            if (errors_found < 3) {
+                result << separator << expected[index] << " != " << actual[index] << " @ "
+                       << index;
+                separator = ",\n";
+            }
+            ++errors_found;
+        }
+    }
+    if (errors_found > 0) {
+        result << separator << errors_found << " differences in total";
+        return result;
+    }
+    return ::testing::AssertionSuccess();
+}
+
+
+template <typename T>
+::testing::AssertionResult
+AreComplexFloatingPointArraysAlmostEqual(std::span<const T> expected,
+                                         std::span<const T> actual)
 {
     ::testing::AssertionResult result = ::testing::AssertionFailure();
     if (expected.size() != actual.size()) {
@@ -84,14 +129,17 @@ template <class T>
     }
     if (errorsFound > 0) {
         result << separator << errorsFound << " differences in total";
-        return result;
+    } else {
+        result = ::testing::AssertionSuccess();
     }
-    return ::testing::AssertionSuccess();
+    return result;
 }
 
-template <class T>
-::testing::AssertionResult AreComplexFloatingPointArraysEqualWithAbsoluteError(
-    const T& expected, const T& actual, const float absolute_error = 1.0e-7)
+template <typename T>
+::testing::AssertionResult
+AreComplexFloatingPointArraysEqualWithAbsoluteError(std::span<const T> expected,
+                                                    std::span<const T> actual,
+                                                    const float absolute_error = 1.0e-7)
 {
     ::testing::AssertionResult result = ::testing::AssertionFailure();
     if (expected.size() != actual.size()) {
@@ -129,9 +177,11 @@ template <class T>
     return ::testing::AssertionSuccess();
 }
 
-template <class T>
-::testing::AssertionResult AreFloatingPointArraysEqualWithAbsoluteError(
-    const T& expected, const T& actual, const float absolute_error = 1.0e-7)
+template <typename T>
+::testing::AssertionResult
+AreFloatingPointArraysEqualWithAbsoluteError(std::span<const T> expected,
+                                             std::span<const T> actual,
+                                             const float absolute_error = 1.0e-7)
 {
     ::testing::AssertionResult result = ::testing::AssertionFailure();
     if (expected.size() != actual.size()) {
@@ -143,16 +193,22 @@ template <class T>
     int errorsFound = 0;
     const char* separator = " ";
     for (unsigned long index = 0; index < length; index++) {
-        auto expected_value = ::testing::internal::FloatingPoint(expected[index]);
-        auto actual_value = ::testing::internal::FloatingPoint(actual[index]);
-        if (expected_value.is_nan() or actual_value.is_nan() or
-            std::abs(expected[index] - actual[index]) > absolute_error) {
+        const auto expected_value = ::testing::internal::FloatingPoint(expected[index]);
+        const auto actual_value = ::testing::internal::FloatingPoint(actual[index]);
+
+        const bool all_nan = expected_value.is_nan() and actual_value.is_nan();
+        if (not all_nan and std::abs(expected[index] - actual[index]) > absolute_error) {
             if (errorsFound == 0) {
                 result << "Differences found:";
             }
             if (errorsFound < 3) {
-                result << separator << expected[index] << " != " << actual[index] << " @ "
-                       << index;
+                result << fmt::format("{}@{}: {} != {}, error: {} > {}",
+                                      separator,
+                                      index,
+                                      expected[index],
+                                      actual[index],
+                                      std::abs(expected[index] - actual[index]),
+                                      absolute_error);
                 separator = ",\n";
             }
             errorsFound++;

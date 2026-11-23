@@ -13,13 +13,7 @@
 # We use `IS_64BIT now: https://cmake.org/cmake/help/latest/command/cmake_host_system_information.html
 cmake_minimum_required(VERSION 3.22)
 
-set(CMAKE_BUILD_TYPE
-    ${CMAKE_BUILD_TYPE}
-    CACHE STRING "Choose build type: None Debug Release RelWithDebInfo MinSizeRel")
-project(volk)
-
-enable_language(CXX)
-enable_language(C)
+project(volk VERSION 3.3.0 LANGUAGES C CXX)
 
 enable_testing()
 
@@ -29,8 +23,8 @@ enable_testing()
 
 # Disable complex math NaN/INFO range checking for performance
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall")
+# set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall")
+# set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall")
 add_definitions(-D_GLIBCXX_USE_CXX11_ABI=1)
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
@@ -67,9 +61,9 @@ message(STATUS "Build type set to ${CMAKE_BUILD_TYPE}.")
 # Version setup
 ########################################################################
 
-set(VERSION_INFO_MAJOR_VERSION 3)
-set(VERSION_INFO_MINOR_VERSION 3)
-set(VERSION_INFO_MAINT_VERSION 0)
+set(VERSION_INFO_MAJOR_VERSION ${volk_VERSION_MAJOR})
+set(VERSION_INFO_MINOR_VERSION ${volk_VERSION_MINOR})
+set(VERSION_INFO_MAINT_VERSION ${volk_VERSION_PATCH})
 include(VolkVersion) #setup version info
 
 math(EXPR VOLK_VERSION_DECIMAL "${VERSION_INFO_MAJOR_VERSION} * 10000
@@ -103,53 +97,92 @@ if(MSVC)
 endif(MSVC)
 
 ########################################################################
+# Build options
+########################################################################
+set(VOLK_STATIC_DISPATCH "" CACHE STRING
+    "Static dispatch to a specific machine (e.g. neonv8). Empty means dynamic dispatch.")
+option(ENABLE_UTILITY_APPS "Enable utility apps" ON)
+option(ENABLE_TESTING "Enable QA testing" ON)
+option(ENABLE_MODTOOL "Enable volk_modtool python utility" ON)
+cmake_dependent_option(ENABLE_PROFILING "Launch system profiler after build" OFF "ENABLE_UTILITY_APPS;NOT CMAKE_CROSSCOMPILING" OFF)
+
+########################################################################
+# Print summary of options
+########################################################################
+if (VOLK_STATIC_DISPATCH)
+    message(STATUS "Using static dispatch for: ${VOLK_STATIC_DISPATCH}")
+else()
+    message(STATUS "Using dynamic dispatch.")
+endif()
+
+if(ENABLE_UTILITY_APPS)
+    message(STATUS "Utility apps enabled.")
+endif()
+
+if (ENABLE_TESTING)
+    message(STATUS "Testing enabled.")
+endif()
+
+if (ENABLE_MODTOOL)
+    message(STATUS "volk_modtool python utility enabled.")
+endif()
+
+if (ENABLE_PROFILING)
+    message(STATUS "Launch system profiler after build enabled.")
+endif()
+
+########################################################################
 # Dependencies setup
 ########################################################################
 
-# cpu_features - sensible defaults, user settable option
-if(CMAKE_SYSTEM_PROCESSOR MATCHES
-   "(^mips)|(^arm)|(^aarch64)|(x86_64)|(AMD64|amd64)|(^i.86$)|(^powerpc)|(^ppc)|(^riscv)")
-    option(VOLK_CPU_FEATURES "Volk uses cpu_features" ON)
-else()
-    option(VOLK_CPU_FEATURES "Volk uses cpu_features" OFF)
+# cpu_features - only needed for dynamic dispatch (runtime CPU detection)
+if(NOT VOLK_STATIC_DISPATCH)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES
+       "(^mips)|(^arm)|(^aarch64)|(x86_64)|(AMD64|amd64)|(^i.86$)|(^powerpc)|(^ppc)|(^riscv)")
+        option(VOLK_CPU_FEATURES "Volk uses cpu_features" ON)
+    else()
+        option(VOLK_CPU_FEATURES "Volk uses cpu_features" OFF)
+    endif()
 endif()
 
 if(VOLK_CPU_FEATURES)
     find_package(CpuFeatures QUIET)
     if(NOT CpuFeatures_FOUND)
-        message(
-            STATUS "cpu_features package not found. Requiring cpu_features submodule ...")
-        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cpu_features/CMakeLists.txt")
-            message(
-                FATAL_ERROR
-                    "cpu_features/CMakeLists.txt not found. Did you forget to git clone recursively?\nFix with: git submodule update --init"
-            )
-        endif()
-        message(STATUS "Building Volk with cpu_features")
+        message(STATUS "cpu_features package not found. Fetching cpu_features v0.11.0 ...")
+        include(FetchContent)
+        FetchContent_Declare(
+            cpu_features
+            GIT_REPOSITORY https://github.com/google/cpu_features.git
+            GIT_TAG v0.11.0
+            GIT_SHALLOW TRUE)
         set(BUILD_TESTING
             OFF
             CACHE BOOL "Build cpu_features without tests." FORCE)
-        set(BUILD_PIC
-            ON
-            CACHE BOOL "Build cpu_features with Position Independent Code (PIC)." FORCE)
+        set(BUILD_EXECUTABLE
+            OFF
+            CACHE BOOL "Build cpu_features executable." FORCE)
+        set(ENABLE_INSTALL
+            OFF
+            CACHE BOOL "Enable cpu_features install targets." FORCE)
         set(CMAKE_POSITION_INDEPENDENT_CODE
             ON
             CACHE BOOL "Build cpu_features with Position Independent Code (PIC)." FORCE)
-        include(CheckCCompilerFlag)
-        set(CMAKE_C_FLAGS_SAVED "${CMAKE_C_FLAGS}")
-        check_c_compiler_flag(-Wno-unused-function HAVE_WNO_UNUSED_FUNCTION_CMD_LINE_ARG)
-        if(HAVE_WNO_UNUSED_FUNCTION_CMD_LINE_ARG)
-            set(CMAKE_C_FLAGS
-                "${CMAKE_C_FLAGS} -Wno-unused-function -Wno-unused-variable")
-        endif(HAVE_WNO_UNUSED_FUNCTION_CMD_LINE_ARG)
-
-        set(BUILD_SHARED_LIBS OFF)
         set(BUILD_SHARED_LIBS_SAVED "${BUILD_SHARED_LIBS}")
         set(BUILD_SHARED_LIBS OFF)
-        set(ENABLE_INSTALL OFF)
-        add_subdirectory(cpu_features)
+        FetchContent_MakeAvailable(cpu_features)
         set(BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS_SAVED}")
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS_SAVED}")
+
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            foreach(cpu_features_target IN ITEMS
+                    cpu_features
+                    utils
+                    unix_based_hardware_detection)
+                if(TARGET ${cpu_features_target})
+                    target_compile_options(${cpu_features_target}
+                                           PRIVATE -Wno-unused-variable)
+                endif()
+            endforeach()
+        endif()
     endif()
 else()
     message(STATUS "Building Volk without cpu_features")
@@ -163,9 +196,6 @@ volk_python_check_module("mako >= 0.4.2" mako "mako.__version__ >= '0.4.2'" MAKO
 if(NOT MAKO_FOUND)
     message(FATAL_ERROR "Mako templates required to build VOLK")
 endif()
-
-set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 ########################################################################
 # check for aligned_alloc, since some compilers lack this C11 feature.
@@ -183,7 +213,7 @@ endif()
 ########################################################################
 # Check if Orc is available
 ########################################################################
-option(ENABLE_ORC "Enable Orc" True)
+option(ENABLE_ORC "Enable Orc" ON)
 if(ENABLE_ORC)
     find_package(ORC)
 else(ENABLE_ORC)
@@ -194,6 +224,22 @@ endif(ENABLE_ORC)
 # Setup doxygen
 ########################################################################
 add_subdirectory(docs)
+
+########################################################################
+# Setup Coverage
+########################################################################
+if(${CMAKE_BUILD_TYPE} STREQUAL "Coverage")
+    # Use CodeCoverage based on Lars Bilke's
+    # https://github.com/bilke/cmake-modules , with extensive
+    # modifications as done in the past for GNU Radio.
+    include(CodeCoverage)
+    append_coverage_compiler_flags()
+    setup_target_for_coverage_gcovr_html(
+        NAME coverage
+        EXECUTABLE "ctest"  
+        DEPENDENCIES volk_profile
+        )
+endif()
 
 ########################################################################
 # Detect /lib versus /lib64
@@ -225,27 +271,35 @@ install(
     FILES_MATCHING
     PATTERN "*.h")
 
+set(VOLK_INSTALL_HEADERS
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_alloc.hh
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_complex.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_common.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_mathematical_functions.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/saturation_arithmetic.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx2_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx2_fma_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx512_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_sse_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_sse3_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_neon_intrinsics.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_malloc.h
+    ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_dispatch.h
+    ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_config_fixed.h
+    ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_typedefs.h
+    ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_version.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/constants.h)
+
+if(NOT VOLK_STATIC_DISPATCH)
+    list(APPEND VOLK_INSTALL_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_prefs.h
+        ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_cpu.h)
+endif()
+
 install(
-    FILES ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_prefs.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_alloc.hh
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_complex.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_common.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_mathematical_functions.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/saturation_arithmetic.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx_intrinsics.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx2_intrinsics.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx2_fma_intrinsics.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx512_intrinsics.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_sse_intrinsics.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_sse3_intrinsics.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_neon_intrinsics.h
-          ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk.h
-          ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_cpu.h
-          ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_config_fixed.h
-          ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_typedefs.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_malloc.h
-          ${CMAKE_CURRENT_BINARY_DIR}/include/volk/volk_version.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/constants.h
+    FILES ${VOLK_INSTALL_HEADERS}
     DESTINATION include/volk
     COMPONENT "volk_devel")
 
@@ -315,26 +369,6 @@ install(
     DESTINATION ${CMAKE_MODULES_DIR}/volk)
 
 ########################################################################
-# Option to enable QA testing, on by default
-########################################################################
-option(ENABLE_TESTING "Enable QA testing" ON)
-if(ENABLE_TESTING)
-    message(STATUS "QA Testing is enabled.")
-else()
-    message(STATUS "QA Testing is disabled.")
-endif()
-message(STATUS "  Modify using: -DENABLE_TESTING=ON/OFF")
-
-########################################################################
-# Utility apps (rely on an OS being present instead of a bare-metal target)
-########################################################################
-option(ENABLE_UTILITY_APPS "Enable utility apps" ON)
-if(ENABLE_UTILITY_APPS)
-    message(STATUS "Utility apps are enabled.")
-else()
-    message(STATUS "Utility apps are disabled.")
-endif()
-
 # fmt - required for qa_utils table printing (tests and utility apps)
 # For static builds, always use FetchContent to ensure we get a static library
 if(ENABLE_TESTING OR ENABLE_UTILITY_APPS)
@@ -343,8 +377,7 @@ if(ENABLE_TESTING OR ENABLE_UTILITY_APPS)
     endif()
     if(NOT fmt_FOUND)
         if(ENABLE_STATIC_LIBS)
-            message(
-                STATUS "Static build: using FetchContent to build fmt as static library ...")
+            message(STATUS "Static build: using FetchContent to build fmt as static library ...")
         else()
             message(STATUS "fmt package not found. Using FetchContent to download ...")
         endif()
@@ -364,8 +397,6 @@ endif()
 ########################################################################
 # Option to enable post-build profiling using volk_profile, off by default
 ########################################################################
-cmake_dependent_option(ENABLE_PROFILING "Launch system profiler after build" OFF
-                       "ENABLE_UTILITY_APPS" OFF)
 if(ENABLE_PROFILING)
     if(DEFINED VOLK_CONFIGPATH)
         get_filename_component(VOLK_CONFIGPATH ${VOLK_CONFIGPATH} ABSOLUTE)
@@ -386,7 +417,6 @@ if(ENABLE_PROFILING)
 else()
     message(STATUS "System profiling is disabled.")
 endif()
-message(STATUS "  Modify using: -DENABLE_PROFILING=ON/OFF")
 
 ########################################################################
 # Setup the library
@@ -396,7 +426,9 @@ add_subdirectory(lib)
 ########################################################################
 # Add tests
 ########################################################################
-add_subdirectory(tests)
+if(ENABLE_TESTING)
+    add_subdirectory(tests)
+endif()
 
 ########################################################################
 # Utility apps
@@ -405,7 +437,6 @@ if(ENABLE_UTILITY_APPS)
     add_subdirectory(apps)
 endif()
 
-option(ENABLE_MODTOOL "Enable volk_modtool python utility" True)
 if(ENABLE_MODTOOL)
     add_subdirectory(python/volk_modtool)
 endif()
